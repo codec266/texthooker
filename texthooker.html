@@ -1,0 +1,353 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Texthooker</title>
+<style>
+  * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
+  body {
+    margin: 0;
+    background: #2b2b2b;
+    color: #e6e6e6;
+    font-family: "Hiragino Kaku Gothic ProN", "Yu Gothic", "Meiryo", "Noto Sans JP", sans-serif;
+    line-height: 1.6;
+  }
+  button {
+    background: #444;
+    color: #e6e6e6;
+    border: 1px solid #5a5a5a;
+    border-radius: 4px;
+    padding: 6px 12px;
+    font: inherit;
+    font-size: 14px;
+    cursor: pointer;
+  }
+  button:hover { background: #555; }
+
+  header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 12px 20px;
+    border-bottom: 1px solid #444;
+    flex-wrap: wrap;
+  }
+  .stopwatch { display: flex; align-items: center; gap: 8px; }
+  #time {
+    font-family: "Consolas", "Menlo", monospace;
+    font-size: 24px;
+    min-width: 110px;
+  }
+  #version { font-size: 12px; color: #777; margin-right: 10px; }
+
+  main { max-width: 900px; margin: 0 auto; padding: 24px 20px 48px; }
+
+  #latestBox {
+    background: #353535;
+    border: 1px solid #4a4a4a;
+    border-radius: 6px;
+    min-height: 110px;
+    padding: 28px 20px;
+    text-align: center;
+    overflow-wrap: anywhere;
+  }
+  #latestText { font-size: 32px; }
+  #latestText.empty { color: #888; font-size: 18px; }
+  #latestCopy { margin-top: 12px; font-size: 13px; }
+
+  hr { border: none; border-top: 1px solid #444; margin: 28px 0 20px; }
+
+  .line {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 16px;
+    padding: 10px 14px;
+    margin-bottom: 8px;
+    background: #333;
+    border: 1px solid #444;
+    border-radius: 4px;
+    font-size: 20px;
+  }
+  .line .text { flex: 1; overflow-wrap: anywhere; }
+  .line .copy { flex-shrink: 0; }
+
+  #overlay {
+    position: fixed;
+    inset: 0;
+    background: rgba(0,0,0,.6);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    z-index: 100;
+  }
+  #modal {
+    background: #333;
+    border: 1px solid #5a5a5a;
+    border-radius: 6px;
+    padding: 20px 24px;
+    max-width: 360px;
+  }
+  #modalMsg { margin: 0 0 16px; }
+  .modalBtns { display: flex; justify-content: flex-end; gap: 8px; }
+
+  #errorBar {
+    background: #6b2b2b;
+    color: #fff;
+    padding: 8px 20px;
+    font-size: 13px;
+    font-family: monospace;
+  }
+</style>
+</head>
+<body>
+
+<div id="errorBar" hidden></div>
+
+<header id="header">
+  <div class="stopwatch">
+    <span id="time">00:00:00</span>
+    <button id="toggle" type="button">Start</button>
+    <button id="resetTime" type="button">Reset</button>
+  </div>
+  <div>
+    <span id="version">v5</span>
+    <button id="clearList" type="button">Clear list</button>
+  </div>
+</header>
+
+<main>
+  <div id="latestBox">
+    <div id="latestText" class="empty">Waiting for text…</div>
+    <button id="latestCopy" type="button" hidden>Copy</button>
+  </div>
+  <hr>
+  <div id="history"></div>
+</main>
+
+<div id="overlay" hidden>
+  <div id="modal">
+    <p id="modalMsg"></p>
+    <div class="modalBtns">
+      <button id="modalCancel" type="button">Cancel</button>
+      <button id="modalOk" type="button">Confirm</button>
+    </div>
+  </div>
+</div>
+
+<script>
+window.addEventListener('error', function (e) {
+  var bar = document.getElementById('errorBar');
+  bar.hidden = false;
+  bar.textContent = 'Error: ' + e.message + ' (line ' + e.lineno + ')';
+});
+
+(function () {
+  var $ = function (id) { return document.getElementById(id); };
+
+  // ---------- Confirm dialog (in-page) ----------
+  var overlay = $('overlay');
+  var modalMsg = $('modalMsg');
+  var pendingResolve = null;
+
+  function askConfirm(message) {
+    return new Promise(function (resolve) {
+      modalMsg.textContent = message;
+      pendingResolve = resolve;
+      overlay.hidden = false;
+    });
+  }
+  function closeModal(result) {
+    overlay.hidden = true;
+    if (pendingResolve) { var r = pendingResolve; pendingResolve = null; r(result); }
+  }
+  $('modalOk').addEventListener('click', function () { closeModal(true); });
+  $('modalCancel').addEventListener('click', function () { closeModal(false); });
+
+  // ---------- Stopwatch ----------
+  var timeEl = $('time');
+  var toggleBtn = $('toggle');
+  var elapsed = 0;
+  var startedAt = null;
+  var tick = null;
+
+  function currentMs() {
+    return elapsed + (startedAt !== null ? Date.now() - startedAt : 0);
+  }
+  function pad(n) { return String(n).padStart(2, '0'); }
+  function renderTime() {
+    var s = Math.floor(currentMs() / 1000);
+    timeEl.textContent = pad(Math.floor(s / 3600)) + ':' + pad(Math.floor((s % 3600) / 60)) + ':' + pad(s % 60);
+  }
+
+  toggleBtn.addEventListener('click', function () {
+    if (startedAt === null) {
+      startedAt = Date.now();
+      tick = setInterval(renderTime, 250);
+      toggleBtn.textContent = 'Pause';
+    } else {
+      elapsed += Date.now() - startedAt;
+      startedAt = null;
+      clearInterval(tick);
+      toggleBtn.textContent = 'Start';
+      renderTime();
+    }
+  });
+
+  $('resetTime').addEventListener('click', function () {
+    askConfirm('Reset the stopwatch to 00:00:00?').then(function (ok) {
+      if (!ok) return;
+      elapsed = 0;
+      if (startedAt !== null) startedAt = Date.now();
+      renderTime();
+    });
+  });
+
+  // ---------- Hooked lines ----------
+  var historyEl = $('history');
+  var latestText = $('latestText');
+  var latestCopy = $('latestCopy');
+  var latestValue = '';
+  var count = 0;
+
+  function copyText(text, btn) {
+    function flash() {
+      var old = btn.textContent;
+      btn.textContent = 'Copied';
+      setTimeout(function () { btn.textContent = old; }, 900);
+    }
+    function fallback() {
+      var ta = document.createElement('textarea');
+      ta.setAttribute('data-ui', '1');
+      ta.value = text;
+      document.body.appendChild(ta);
+      ta.select();
+      try { document.execCommand('copy'); } catch (e) {}
+      document.body.removeChild(ta);
+      flash();
+    }
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(text).then(flash, fallback);
+    } else {
+      fallback();
+    }
+  }
+
+  latestCopy.addEventListener('click', function () { copyText(latestValue, latestCopy); });
+
+  function showLatest(text) {
+    latestValue = text;
+    latestText.textContent = text;
+    latestText.className = '';
+    latestCopy.hidden = false;
+  }
+  function showEmpty() {
+    latestValue = '';
+    latestText.textContent = 'Waiting for text…';
+    latestText.className = 'empty';
+    latestCopy.hidden = true;
+  }
+
+  function addLine(text) {
+    text = String(text).trim();
+    if (!text) return;
+    count++;
+    showLatest(text);
+
+    var row = document.createElement('div');
+    row.className = 'line';
+    var t = document.createElement('div');
+    t.className = 'text';
+    t.textContent = text;
+    var b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'copy';
+    b.textContent = 'Copy';
+    b.addEventListener('click', function () { copyText(text, b); });
+    row.appendChild(t);
+    row.appendChild(b);
+    historyEl.insertBefore(row, historyEl.firstChild);
+  }
+
+  $('clearList').addEventListener('click', function () {
+    askConfirm('Clear all hooked lines? This cannot be undone.').then(function (ok) {
+      if (!ok) return;
+      while (historyEl.firstChild) historyEl.removeChild(historyEl.firstChild);
+      count = 0;
+      showEmpty();
+    });
+  });
+
+  window.addEventListener('beforeunload', function (e) {
+    if (count > 0) {
+      e.preventDefault();
+      e.returnValue = '';
+      return '';
+    }
+  });
+
+  // ---------- Catch text inserted by the clipboard extension ----------
+  var OWN = ['header', 'latestBox', 'history', 'overlay', 'errorBar'].map($);
+
+  function isOwn(node) {
+    if (!node) return true;
+    if (node.nodeType === 1 && node.getAttribute('data-ui')) return true;
+    for (var i = 0; i < OWN.length; i++) {
+      if (OWN[i] === node || OWN[i].contains(node)) return true;
+    }
+    // <html>, <body>, <main>, <hr>, <script>, <style>, <head> contents
+    var tag = node.nodeType === 1 ? node.tagName : (node.parentNode && node.parentNode.tagName);
+    return /^(SCRIPT|STYLE|HEAD|TITLE|META|LINK|HR|MAIN)$/.test(tag || '');
+  }
+
+  var observer = new MutationObserver(function (records) {
+    var texts = [];
+    records.forEach(function (rec) {
+      if (rec.type === 'childList') {
+        rec.addedNodes.forEach(function (n) {
+          if (!n.parentNode || isOwn(n)) return;
+          var txt = (n.textContent || '').trim();
+          if (txt) texts.push(txt);
+          n.parentNode.removeChild(n);
+        });
+      } else if (rec.type === 'characterData') {
+        var n = rec.target;
+        if (isOwn(n)) return;
+        var txt = (n.data || '').trim();
+        if (txt) texts.push(txt);
+        n.data = '';
+      }
+    });
+    texts.forEach(addLine);
+  });
+  observer.observe(document.body, { childList: true, subtree: true, characterData: true });
+
+  // Extensions that type into a text box / editable area
+  function takeFromField(el) {
+    if (!el || isOwn(el)) return;
+    var val = null;
+    if (el.tagName === 'TEXTAREA' || el.tagName === 'INPUT') val = el.value;
+    else if (el.isContentEditable) val = el.textContent;
+    if (val && val.trim()) {
+      addLine(val);
+      if (el.tagName === 'TEXTAREA' || el.tagName === 'INPUT') el.value = '';
+      else el.textContent = '';
+    }
+  }
+  document.addEventListener('input', function (e) { takeFromField(e.target); }, true);
+
+  // Ctrl+V anywhere on the page also adds the pasted text
+  document.addEventListener('paste', function (e) {
+    var data = e.clipboardData && e.clipboardData.getData('text');
+    if (data && data.trim()) { e.preventDefault(); addLine(data); }
+  });
+
+  // Text sent with postMessage-style tools, or window.addLine(text) from the console
+  window.addLine = addLine;
+})();
+</script>
+</body>
+</html>
