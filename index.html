@@ -75,25 +75,6 @@
   .line .text { flex: 1; overflow-wrap: anywhere; }
   .line .copy { flex-shrink: 0; }
 
-  #overlay {
-    position: fixed;
-    inset: 0;
-    background: rgba(0,0,0,.6);
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    z-index: 100;
-  }
-  #modal {
-    background: #333;
-    border: 1px solid #5a5a5a;
-    border-radius: 6px;
-    padding: 20px 24px;
-    max-width: 360px;
-  }
-  #modalMsg { margin: 0 0 16px; }
-  .modalBtns { display: flex; justify-content: flex-end; gap: 8px; }
-
   #errorBar {
     background: #6b2b2b;
     color: #fff;
@@ -114,7 +95,7 @@
     <button id="resetTime" type="button">Reset</button>
   </div>
   <div>
-    <span id="version">v5</span>
+    <span id="version">v6</span>
     <button id="clearList" type="button">Clear list</button>
   </div>
 </header>
@@ -128,16 +109,6 @@
   <div id="history"></div>
 </main>
 
-<div id="overlay" hidden>
-  <div id="modal">
-    <p id="modalMsg"></p>
-    <div class="modalBtns">
-      <button id="modalCancel" type="button">Cancel</button>
-      <button id="modalOk" type="button">Confirm</button>
-    </div>
-  </div>
-</div>
-
 <script>
 window.addEventListener('error', function (e) {
   var bar = document.getElementById('errorBar');
@@ -147,25 +118,6 @@ window.addEventListener('error', function (e) {
 
 (function () {
   var $ = function (id) { return document.getElementById(id); };
-
-  // ---------- Confirm dialog (in-page) ----------
-  var overlay = $('overlay');
-  var modalMsg = $('modalMsg');
-  var pendingResolve = null;
-
-  function askConfirm(message) {
-    return new Promise(function (resolve) {
-      modalMsg.textContent = message;
-      pendingResolve = resolve;
-      overlay.hidden = false;
-    });
-  }
-  function closeModal(result) {
-    overlay.hidden = true;
-    if (pendingResolve) { var r = pendingResolve; pendingResolve = null; r(result); }
-  }
-  $('modalOk').addEventListener('click', function () { closeModal(true); });
-  $('modalCancel').addEventListener('click', function () { closeModal(false); });
 
   // ---------- Stopwatch ----------
   var timeEl = $('time');
@@ -198,12 +150,10 @@ window.addEventListener('error', function (e) {
   });
 
   $('resetTime').addEventListener('click', function () {
-    askConfirm('Reset the stopwatch to 00:00:00?').then(function (ok) {
-      if (!ok) return;
-      elapsed = 0;
-      if (startedAt !== null) startedAt = Date.now();
-      renderTime();
-    });
+    if (!confirm('Reset the stopwatch to 00:00:00?')) return;
+    elapsed = 0;
+    if (startedAt !== null) startedAt = Date.now();
+    renderTime();
   });
 
   // ---------- Hooked lines ----------
@@ -273,12 +223,10 @@ window.addEventListener('error', function (e) {
   }
 
   $('clearList').addEventListener('click', function () {
-    askConfirm('Clear all hooked lines? This cannot be undone.').then(function (ok) {
-      if (!ok) return;
-      while (historyEl.firstChild) historyEl.removeChild(historyEl.firstChild);
-      count = 0;
-      showEmpty();
-    });
+    if (!confirm('Clear all hooked lines? This cannot be undone.')) return;
+    while (historyEl.firstChild) historyEl.removeChild(historyEl.firstChild);
+    count = 0;
+    showEmpty();
   });
 
   window.addEventListener('beforeunload', function (e) {
@@ -290,7 +238,8 @@ window.addEventListener('error', function (e) {
   });
 
   // ---------- Catch text inserted by the clipboard extension ----------
-  var OWN = ['header', 'latestBox', 'history', 'overlay', 'errorBar'].map($);
+  // Parts of the page that belong to this app; changes there are ignored.
+  var OWN = ['header', 'latestBox', 'history', 'errorBar'].map($);
 
   function isOwn(node) {
     if (!node) return true;
@@ -303,21 +252,34 @@ window.addEventListener('error', function (e) {
     return /^(SCRIPT|STYLE|HEAD|TITLE|META|LINK|HR|MAIN)$/.test(tag || '');
   }
 
+  // Only plain text added by the clipboard extension should be captured.
+  // Elements from other extensions (e.g. Yomitan's popup iframe) are left alone.
+  function isForeignExtensionNode(n) {
+    if (n.nodeType !== 1) return false;               // text nodes are fine to capture
+    if (n.shadowRoot) return true;
+    if (n.tagName === 'IFRAME' || n.querySelector('iframe')) return true;
+    var tag = (n.id || '') + ' ' + (typeof n.className === 'string' ? n.className : '');
+    if (/yomi(tan|chan)|popup|frame/i.test(tag)) return true;
+    return false;
+  }
+
   var observer = new MutationObserver(function (records) {
     var texts = [];
     records.forEach(function (rec) {
       if (rec.type === 'childList') {
         rec.addedNodes.forEach(function (n) {
-          if (!n.parentNode || isOwn(n)) return;
+          if (!n.parentNode || isOwn(n) || isForeignExtensionNode(n)) return;
           var txt = (n.textContent || '').trim();
-          if (txt) texts.push(txt);
+          if (!txt) return;                           // nothing to capture, leave it alone
+          texts.push(txt);
           n.parentNode.removeChild(n);
         });
       } else if (rec.type === 'characterData') {
         var n = rec.target;
         if (isOwn(n)) return;
         var txt = (n.data || '').trim();
-        if (txt) texts.push(txt);
+        if (!txt) return;
+        texts.push(txt);
         n.data = '';
       }
     });
