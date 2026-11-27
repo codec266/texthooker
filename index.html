@@ -95,7 +95,7 @@
     <button id="resetTime" type="button">Reset</button>
   </div>
   <div>
-    <span id="version">v6</span>
+    <span id="version">v7</span>
     <button id="clearList" type="button">Clear list</button>
   </div>
 </header>
@@ -132,7 +132,10 @@ window.addEventListener('error', function (e) {
   function pad(n) { return String(n).padStart(2, '0'); }
   function renderTime() {
     var s = Math.floor(currentMs() / 1000);
-    timeEl.textContent = pad(Math.floor(s / 3600)) + ':' + pad(Math.floor((s % 3600) / 60)) + ':' + pad(s % 60);
+    var str = pad(Math.floor(s / 3600)) + ':' + pad(Math.floor((s % 3600) / 60)) + ':' + pad(s % 60);
+    timeEl.textContent = str;
+    // Show the time in the tab title only while the timer is running
+    document.title = startedAt !== null ? str + ' - Texthooker' : 'Texthooker';
   }
 
   toggleBtn.addEventListener('click', function () {
@@ -140,6 +143,7 @@ window.addEventListener('error', function (e) {
       startedAt = Date.now();
       tick = setInterval(renderTime, 250);
       toggleBtn.textContent = 'Pause';
+      renderTime();
     } else {
       elapsed += Date.now() - startedAt;
       startedAt = null;
@@ -278,7 +282,7 @@ window.addEventListener('error', function (e) {
         var n = rec.target;
         if (isOwn(n)) return;
         var txt = (n.data || '').trim();
-        if (!txt) return;
+        if (!txt) return;                             // empty/whitespace: leave alone (avoids a loop)
         texts.push(txt);
         n.data = '';
       }
